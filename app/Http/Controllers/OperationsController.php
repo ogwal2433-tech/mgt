@@ -24,6 +24,16 @@ use Inertia\Inertia;
  */
 class OperationsController extends Controller
 {
+    public function __construct(private readonly \App\Services\TaskEfficiencyService $efficiency) {}
+
+    /** MD, HR and Technical Lead see deadline efficiency flags on people. */
+    private function isTopUser(Request $request): bool
+    {
+        $user = $request->user();
+
+        return $user->isManagingDirector() || $user->isHr() || $user->isTechnicalLead();
+    }
+
     public function hr(Request $request)
     {
         $this->denyUnless($request, ['employees.view', 'employees.manage', 'hr.operations']);
@@ -50,6 +60,11 @@ class OperationsController extends Controller
     {
         $this->denyUnless($request, ['dashboard.technical', 'projects.view', 'projects.manage']);
 
+        $recentTasks = Task::with(['assignee:id,first_name,last_name', 'project:id,name'])
+            ->orderByDesc('id')->limit(10)->get();
+        $this->efficiency->enrichTasks($recentTasks);
+        $isTopUser = $this->isTopUser($request);
+
         return Inertia::render('Operations/Technical', [
             'stats' => [
                 'projects' => Project::whereIn('status', ['active', 'planning', 'on_hold'])->count(),
@@ -59,9 +74,10 @@ class OperationsController extends Controller
                 'team' => Employee::active()->whereHas('department', fn ($q) => $q->where('code', 'TECH'))->count(),
             ],
             'projects' => Project::with('lead:id,first_name,last_name')->orderByDesc('id')->limit(10)->get(),
-            'recentTasks' => Task::with(['assignee:id,first_name,last_name', 'project:id,name'])
-                ->orderByDesc('id')->limit(10)->get(),
+            'recentTasks' => $recentTasks,
             'tickets' => SupportTicket::orderByDesc('id')->limit(8)->get(),
+            'taskFlags' => $isTopUser ? $this->efficiency->flags() : null,
+            'isTopUser' => $isTopUser,
         ]);
     }
 
@@ -85,12 +101,17 @@ class OperationsController extends Controller
             ->orderBy('due_date')
             ->limit(25)
             ->get();
+        $this->efficiency->enrichTasks($tasks);
+        $isTopUser = $this->isTopUser($request);
 
         return Inertia::render('Operations/Projects', [
             'projects' => $query->orderByDesc('id')->paginate(12)->withQueryString(),
             'tasks' => $tasks,
             'filters' => $request->only(['search', 'status']),
             'canManage' => $request->user()->hasPermission(\App\Support\Permissions::PROJECTS_MANAGE),
+            // Deadline flags are top-management only (MD / HR / Technical Lead).
+            'taskFlags' => $isTopUser ? $this->efficiency->flags() : null,
+            'isTopUser' => $isTopUser,
         ]);
     }
 

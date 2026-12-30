@@ -41,6 +41,7 @@ export default function AppLayout({
                     <Link
                         key={item.href}
                         href={item.href}
+                        prefetch="hover"
                         onClick={() => setMobileOpen(false)}
                         className={`flex items-center gap-3 rounded-md px-3 py-2 text-[13px] font-medium transition-colors ${
                             isActive(item.href)
@@ -128,6 +129,7 @@ export default function AppLayout({
                     <div className="flex items-center gap-2">
                         <Link
                             href="/notifications"
+                            prefetch="hover"
                             className="relative rounded-md p-2 text-ink-600 transition-colors hover:bg-ink-100"
                             aria-label="Notifications"
                         >

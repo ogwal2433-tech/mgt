@@ -518,7 +518,7 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods, f
                 footer={
                     <>
                         <Button variant="secondary" onClick={() => setDecision(null)}>Cancel</Button>
-                        <Button variant={decision === 'reject' ? 'danger' : 'primary'} onClick={submitDecision}>
+                        <Button variant={decision === 'reject' ? 'danger' : 'primary'} onClick={submitDecision} loading={approveForm.processing || rejectForm.processing}>
                             {decision === 'approve' ? 'Confirm approval' : decision === 'reject' ? 'Confirm rejection' : 'Return to requester'}
                         </Button>
                     </>

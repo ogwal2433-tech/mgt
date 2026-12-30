@@ -3,9 +3,10 @@ import StatCard from '@/Components/ui/StatCard';
 import { Card, CardHeader } from '@/Components/ui/Card';
 import Badge, { statusColor } from '@/Components/ui/Badge';
 import { formatDate } from '@/types/app';
+import DeadlineFlags from '@/Components/Tasks/DeadlineFlags';
 import { Head, Link } from '@inertiajs/react';
 
-export default function OperationsTechnical({ stats, projects, recentTasks, tickets }: any) {
+export default function OperationsTechnical({ stats, projects, recentTasks, tickets, taskFlags }: any) {
     return (
         <AppLayout title="Technical Department" breadcrumb={[{ label: 'Dashboard', href: '/dashboard' }, { label: 'Technical Department' }]}>
             <Head title="Technical Department" />
@@ -17,6 +18,12 @@ export default function OperationsTechnical({ stats, projects, recentTasks, tick
                 <StatCard label="Overdue tasks" value={stats.tasks_overdue} accent="red" href="/projects" />
                 <StatCard label="Open support tickets" value={stats.tickets} accent="amber" />
             </div>
+
+            {taskFlags && (
+                <div className="mt-6">
+                    <DeadlineFlags flags={taskFlags} />
+                </div>
+            )}
 
             <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
                 <Card>
@@ -51,6 +58,14 @@ export default function OperationsTechnical({ stats, projects, recentTasks, tick
                                 <div className="text-right">
                                     <Badge color={statusColor(t.status)}>{t.status}</Badge>
                                     <p className="mt-1 text-xs text-gray-500">Due {formatDate(t.due_date)}</p>
+                                    {t.due_state === 'overdue' && (
+                                        <p className="text-xs font-bold text-red-600">Overdue {t.due_days}d</p>
+                                    )}
+                                    {t.due_state === 'due_soon' && (
+                                        <p className="text-xs font-semibold text-amber-600">
+                                            {t.due_days === 0 ? 'Due today' : `Due in ${t.due_days}d`}
+                                        </p>
+                                    )}
                                 </div>
                             </li>
                         ))}

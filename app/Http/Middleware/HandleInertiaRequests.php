@@ -115,12 +115,14 @@ class HandleInertiaRequests extends \Inertia\Middleware
         $can = fn (string $permission) => $user->hasPermission($permission);
         $any = fn (array $permissions) => $user->hasAnyPermission($permissions);
 
-        // Live tab badges — requisition counts shown when available.
-        // These five COUNT queries otherwise run on EVERY Inertia request
-        // (every page load and navigation, system-wide). They are cached
-        // per-user for 30 seconds; page data itself is never cached, so
-        // only the small sidebar badges can lag by up to 30s.
-        $counts = Cache::remember("mgt-nav-counts-{$user->id}", 30, function () use ($user) {
+        // Live tab badges — each count is "something is waiting on this
+        // page" for that menu item (pending approvals, overdue, failed
+        // deliveries, unread notifications, ...), shown in the sidebar
+        // only when > 0. These COUNT queries otherwise run on EVERY Inertia
+        // request (every page load and navigation, system-wide). They are
+        // cached per-user for 30 seconds; page data itself is never cached,
+        // so only the small sidebar badges can lag by up to 30s.
+        $counts = Cache::remember("mgt-nav-counts-v2-{$user->id}", 30, function () use ($user) {
             $requisitionCount = \App\Models\Requisition::visibleTo($user)
                 ->whereIn('status', [
                     \App\Enums\RequisitionStatus::Draft,
@@ -175,37 +177,70 @@ class HandleInertiaRequests extends \Inertia\Middleware
                 ->where('due_at', '>', now())
                 ->count();
 
-            return compact('requisitionCount', 'approvalCount', 'disbursementCount', 'meetingCount', 'assignmentCount');
+            // One "something waiting" count per remaining sidebar page.
+            $probationCount = \App\Models\Employee::active()
+                ->where('employment_status', 'probation')
+                ->count();
+            $pendingLeaveCount = \App\Models\LeaveRequest::where('status', 'pending')->count();
+            $expiringContractsCount = \App\Models\EmployeeContract::expiringSoon(90)->count();
+            $openTicketCount = \App\Models\SupportTicket::whereNotIn('status', ['closed', 'resolved'])->count();
+            $overdueTaskCount = \App\Models\Task::overdue()->count();
+            $externalAwaitingCount = \App\Models\ExternalRequisition::whereIn('status', ['awaiting_lead', 'awaiting_hr', 'awaiting_md'])->count();
+            $overdueInvoiceCount = \App\Models\Invoice::whereIn('status', ['sent', 'partially_paid'])
+                ->whereDate('due_date', '<', now())
+                ->count();
+            $payrollAwaitingCount = \App\Models\PayrollRun::where('status', 'computed')->count();
+            $documentPendingCount = $user->hasPermission(P::DOCS_REVIEW)
+                ? \App\Models\DocumentSubmission::where('status', 'submitted')->count()
+                : \App\Models\DocumentSubmission::where('user_id', $user->id)->where('status', 'submitted')->count();
+            $failedReceiptCount = \App\Models\PaymentReceipt::where('delivery_status', 'failed')->count();
+            $accountabilityPendingCount = ($user->hasPermission(P::FINANCE_ACCOUNTABILITY_REVIEW) || $user->hasPermission(P::FINANCE_VIEW))
+                ? \App\Models\AccountabilitySubmission::where('status', 'pending')->count()
+                : \App\Models\AccountabilitySubmission::where('status', 'pending')
+                    ->whereHas('requisition', fn ($q) => $q->where('requester_user_id', $user->id))
+                    ->count();
+            $procurementPendingCount = \App\Models\PurchaseOrder::where('status', 'approved')->count();
+            $lowStockCount = \App\Models\InventoryItem::lowStock()->count();
+            $unreadNotificationCount = $user->notificationsLog()->unread()->count();
+            $inactiveUserCount = \App\Models\User::where('is_active', false)->count();
+
+            return compact(
+                'requisitionCount', 'approvalCount', 'disbursementCount', 'meetingCount', 'assignmentCount',
+                'probationCount', 'pendingLeaveCount', 'expiringContractsCount', 'openTicketCount',
+                'overdueTaskCount', 'externalAwaitingCount', 'overdueInvoiceCount', 'payrollAwaitingCount',
+                'documentPendingCount', 'failedReceiptCount', 'accountabilityPendingCount',
+                'procurementPendingCount', 'lowStockCount', 'unreadNotificationCount', 'inactiveUserCount'
+            );
         });
         extract($counts);
 
         $items = [
             ['label' => 'Dashboard', 'href' => '/dashboard', 'icon' => 'dashboard', 'show' => true],
-            ['label' => 'Employees', 'href' => '/employees', 'icon' => 'users', 'show' => $any([P::EMPLOYEES_VIEW, P::EMPLOYEES_MANAGE])],
-            ['label' => 'HR Management', 'href' => '/hr', 'icon' => 'briefcase', 'show' => $can(P::HR_OPERATIONS) || $can(P::EMPLOYEES_MANAGE)],
-            ['label' => 'Employment Contracts', 'href' => '/contracts', 'icon' => 'file-text', 'show' => $any([P::CONTRACTS_VIEW, P::CONTRACTS_MANAGE])],
-            ['label' => 'Technical Department', 'href' => '/technical', 'icon' => 'cpu', 'show' => $any([P::PROJECTS_VIEW, P::PROJECTS_MANAGE, P::DASHBOARD_TECHNICAL])],
-            ['label' => 'Projects & Tasks', 'href' => '/projects', 'icon' => 'layers', 'show' => $any([P::PROJECTS_VIEW, P::PROJECTS_MANAGE])],
+            ['label' => 'Employees', 'href' => '/employees', 'icon' => 'users', 'show' => $any([P::EMPLOYEES_VIEW, P::EMPLOYEES_MANAGE]), 'badge' => $probationCount],
+            ['label' => 'HR Management', 'href' => '/hr', 'icon' => 'briefcase', 'show' => $can(P::HR_OPERATIONS) || $can(P::EMPLOYEES_MANAGE), 'badge' => $pendingLeaveCount],
+            ['label' => 'Employment Contracts', 'href' => '/contracts', 'icon' => 'file-text', 'show' => $any([P::CONTRACTS_VIEW, P::CONTRACTS_MANAGE]), 'badge' => $expiringContractsCount],
+            ['label' => 'Technical Department', 'href' => '/technical', 'icon' => 'cpu', 'show' => $any([P::PROJECTS_VIEW, P::PROJECTS_MANAGE, P::DASHBOARD_TECHNICAL]), 'badge' => $openTicketCount],
+            ['label' => 'Projects & Tasks', 'href' => '/projects', 'icon' => 'layers', 'show' => $any([P::PROJECTS_VIEW, P::PROJECTS_MANAGE]), 'badge' => $overdueTaskCount],
             ['label' => 'Internal Requisitions', 'href' => '/requisitions', 'icon' => 'file-plus', 'show' => $any([P::REQUISITIONS_CREATE, P::REQUISITIONS_VIEW_DEPARTMENT, P::REQUISITIONS_VIEW_ALL]), 'badge' => $requisitionCount],
-            ['label' => 'External Requisitions', 'href' => '/external-requisitions', 'icon' => 'send', 'show' => $any([P::EXTERNAL_REQUISITIONS_MANAGE, P::EXTERNAL_REQUISITIONS_VIEW])],
+            ['label' => 'External Requisitions', 'href' => '/external-requisitions', 'icon' => 'send', 'show' => $any([P::EXTERNAL_REQUISITIONS_MANAGE, P::EXTERNAL_REQUISITIONS_VIEW]), 'badge' => $externalAwaitingCount],
             ['label' => 'Approval Center', 'href' => '/approvals', 'icon' => 'check-circle', 'show' => $any([P::REQUISITIONS_REVIEW_TECHNICAL, P::REQUISITIONS_REVIEW_HR, P::REQUISITIONS_APPROVE_MD]), 'badge' => $approvalCount],
             ['label' => 'Finance & Accounts', 'href' => '/finance', 'icon' => 'wallet', 'show' => $any([P::FINANCE_VIEW, P::FINANCE_DISBURSE])],
-            ['label' => 'Client Invoicing', 'href' => '/invoices', 'icon' => 'send', 'show' => $any([P::INVOICES_VIEW, P::INVOICES_MANAGE])],
-            ['label' => 'Payroll', 'href' => '/payroll', 'icon' => 'cash', 'show' => $any([P::PAYROLL_VIEW, P::PAYROLL_RUN])],
+            ['label' => 'Client Invoicing', 'href' => '/invoices', 'icon' => 'send', 'show' => $any([P::INVOICES_VIEW, P::INVOICES_MANAGE]), 'badge' => $overdueInvoiceCount],
+            ['label' => 'Payroll', 'href' => '/payroll', 'icon' => 'cash', 'show' => $any([P::PAYROLL_VIEW, P::PAYROLL_RUN]), 'badge' => $payrollAwaitingCount],
             ['label' => 'My Payslips', 'href' => '/my-payslips', 'icon' => 'receipt', 'show' => true],
-                ['label' => 'Document Submissions', 'href' => '/documents-submissions', 'icon' => 'file-text', 'show' => $any([P::DOCS_SUBMIT, P::DOCS_REVIEW])],
+                ['label' => 'Document Submissions', 'href' => '/documents-submissions', 'icon' => 'file-text', 'show' => $any([P::DOCS_SUBMIT, P::DOCS_REVIEW]), 'badge' => $documentPendingCount],
                 ['label' => 'Meetings', 'href' => '/meetings', 'icon' => 'video', 'show' => $any([P::MEETINGS_VIEW, P::MEETINGS_CREATE, P::MEETINGS_MANAGE]), 'badge' => $meetingCount],
                 ['label' => 'Assignments', 'href' => '/assignments', 'icon' => 'clipboard-check', 'show' => $any([P::ASSIGNMENTS_VIEW, P::ASSIGNMENTS_CREATE, P::ASSIGNMENTS_MANAGE]), 'badge' => $assignmentCount],
             ['label' => 'Disbursements', 'href' => '/disbursements', 'icon' => 'cash', 'show' => $any([P::FINANCE_DISBURSE, P::FINANCE_VIEW]), 'badge' => $disbursementCount],
-            ['label' => 'Payment Receipts', 'href' => '/receipts', 'icon' => 'receipt', 'show' => $any([P::FINANCE_VIEW, P::FINANCE_DISBURSE, P::REQUISITIONS_CREATE])],
-            ['label' => 'Accountability', 'href' => '/accountability', 'icon' => 'clipboard-check', 'show' => $any([P::FINANCE_ACCOUNTABILITY_REVIEW, P::REQUISITIONS_CREATE, P::FINANCE_VIEW])],
-            ['label' => 'Procurement & Suppliers', 'href' => '/procurement', 'icon' => 'truck', 'show' => $can(P::PROCUREMENT_MANAGE)],
-            ['label' => 'Inventory & Assets', 'href' => '/inventory', 'icon' => 'box', 'show' => $any([P::INVENTORY_MANAGE, P::ASSETS_MANAGE])],
-            ['label' => 'Attendance & Leave', 'href' => '/attendance', 'icon' => 'calendar', 'show' => $can(P::HR_OPERATIONS)],
+            ['label' => 'Payment Receipts', 'href' => '/receipts', 'icon' => 'receipt', 'show' => $any([P::FINANCE_VIEW, P::FINANCE_DISBURSE, P::REQUISITIONS_CREATE]), 'badge' => $failedReceiptCount],
+            ['label' => 'Accountability', 'href' => '/accountability', 'icon' => 'clipboard-check', 'show' => $any([P::FINANCE_ACCOUNTABILITY_REVIEW, P::REQUISITIONS_CREATE, P::FINANCE_VIEW]), 'badge' => $accountabilityPendingCount],
+            ['label' => 'Procurement & Suppliers', 'href' => '/procurement', 'icon' => 'truck', 'show' => $can(P::PROCUREMENT_MANAGE), 'badge' => $procurementPendingCount],
+            ['label' => 'Inventory & Assets', 'href' => '/inventory', 'icon' => 'box', 'show' => $any([P::INVENTORY_MANAGE, P::ASSETS_MANAGE]), 'badge' => $lowStockCount],
+            ['label' => 'Attendance & Leave', 'href' => '/attendance', 'icon' => 'calendar', 'show' => $can(P::HR_OPERATIONS), 'badge' => $pendingLeaveCount],
             ['label' => 'Reports', 'href' => '/reports', 'icon' => 'chart', 'show' => $any([P::REPORTS_EXECUTIVE, P::REPORTS_FINANCIAL, P::REPORTS_HR, P::REPORTS_TECHNICAL])],
             ['label' => 'Finance Reports', 'href' => '/reports/finance', 'icon' => 'chart', 'show' => $any([P::REPORTS_FINANCIAL, P::FINANCE_VIEW])],
-            ['label' => 'Notifications', 'href' => '/notifications', 'icon' => 'bell', 'show' => true],
-            ['label' => 'Users & Permissions', 'href' => '/users', 'icon' => 'shield', 'show' => $any([P::SYSTEM_USERS, P::SYSTEM_ROLES])],
+            ['label' => 'Notifications', 'href' => '/notifications', 'icon' => 'bell', 'show' => true, 'badge' => $unreadNotificationCount],
+            ['label' => 'Users & Permissions', 'href' => '/users', 'icon' => 'shield', 'show' => $any([P::SYSTEM_USERS, P::SYSTEM_ROLES]), 'badge' => $inactiveUserCount],
             ['label' => 'Audit Logs', 'href' => '/audit', 'icon' => 'history', 'show' => $can(P::AUDIT_VIEW)],
             ['label' => 'System Settings', 'href' => '/settings', 'icon' => 'settings', 'show' => $can(P::SYSTEM_SETTINGS)],
         ];

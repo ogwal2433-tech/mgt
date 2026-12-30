@@ -4,10 +4,11 @@ import Badge, { statusColor } from '@/Components/ui/Badge';
 import { Field, TextInput } from '@/Components/ui/Form';
 import Button from '@/Components/ui/Button';
 import { formatDate } from '@/types/app';
+import DeadlineFlags from '@/Components/Tasks/DeadlineFlags';
 import { Head, router } from '@inertiajs/react';
 import { useState } from 'react';
 
-export default function OperationsProjects({ projects, tasks, filters, canManage }: any) {
+export default function OperationsProjects({ projects, tasks, filters, canManage, taskFlags }: any) {
     const [search, setSearch] = useState(filters?.search ?? '');
 
     return (
@@ -55,6 +56,12 @@ export default function OperationsProjects({ projects, tasks, filters, canManage
 
             <Pagination meta={projects} onGoTo={(page) => router.get('/projects', { search, page }, { preserveState: true })} />
 
+            {taskFlags && (
+                <div className="mb-6 mt-6">
+                    <DeadlineFlags flags={taskFlags} />
+                </div>
+            )}
+
             <div className="rounded-lg border border-gray-200 bg-white shadow-sm">
                 <div className="border-b border-gray-100 px-5 py-4">
                     <h3 className="text-base font-semibold text-gray-900">Tasks</h3>
@@ -81,7 +88,19 @@ export default function OperationsProjects({ projects, tasks, filters, canManage
                                     <td className="px-4 py-2 font-medium text-gray-900">{t.title}</td>
                                     <td className="px-4 py-2">{t.assignee?.full_name ?? '—'}</td>
                                     <td className="px-4 py-2">{t.project?.name ?? '—'}</td>
-                                    <td className="px-4 py-2">{formatDate(t.due_date)}</td>
+                                    <td className="px-4 py-2 whitespace-nowrap">
+                                        {formatDate(t.due_date)}
+                                        {t.due_state === 'overdue' && (
+                                            <span className="ml-2 rounded bg-red-100 px-1.5 py-0.5 text-[11px] font-bold text-red-700">
+                                                Overdue {t.due_days}d
+                                            </span>
+                                        )}
+                                        {t.due_state === 'due_soon' && (
+                                            <span className="ml-2 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-bold text-amber-800">
+                                                {t.due_days === 0 ? 'Due today' : `Due in ${t.due_days}d`}
+                                            </span>
+                                        )}
+                                    </td>
                                     <td className="px-4 py-2"><Badge color={statusColor(t.status)}>{t.status}</Badge></td>
                                 </tr>
                             ))}

@@ -45,6 +45,7 @@ export default function Dashboard({ stats, recent }: any) {
                         <StatCard label="Accountability pending" value={stats.accountability_pending} accent="amber" href="/accountability" />
                         <StatCard label="Contracts expiring (90d)" value={stats.contracts_expiring} accent="red" href="/contracts" />
                         <StatCard label="Overdue tasks" value={stats.overdue_tasks} accent="red" href="/projects" />
+                        <StatCard label="Team flagged (deadlines)" value={stats.flagged_team_members} accent="red" href="/projects" />
                     </div>
 
                     <div className="mt-6 grid grid-cols-1 gap-6 lg:grid-cols-2">
@@ -100,6 +101,7 @@ export default function Dashboard({ stats, recent }: any) {
                     <StatCard label="Outstanding advances" value={formatMoney(stats.outstanding_advances, currency)} accent="amber" href="/accountability" />
                     <StatCard label="Accountability outstanding" value={stats.accountability_outstanding} accent="amber" href="/accountability" />
                     <StatCard label="Leave requests pending" value={stats.pending_leave} accent="blue" href="/attendance" />
+                    <StatCard label="Team flagged (deadlines)" value={stats.flagged_team_members} accent="red" href="/projects" />
                     <StatCard label="Accounts pending activation" value={stats.accounts_pending_activation} accent="gray" href="/users" />
                 </div>
             )}
@@ -110,6 +112,7 @@ export default function Dashboard({ stats, recent }: any) {
                     <StatCard label="Active projects" value={stats.active_projects} href="/projects" />
                     <StatCard label="Open tasks" value={stats.tasks_assigned} href="/projects" />
                     <StatCard label="Overdue tasks" value={stats.overdue_tasks} accent="red" href="/projects" />
+                    <StatCard label="Team flagged (deadlines)" value={stats.flagged_team_members} accent="red" href="/projects" />
                     <StatCard label="Requisitions for Lead review" value={stats.pending_lead_action} accent="amber" href="/approvals" />
                     <StatCard label="Awaiting HR review" value={stats.awaiting_hr} accent="blue" href="/requisitions" />
                     <StatCard label="Rejected requisitions" value={stats.rejected} accent="red" href="/requisitions" />

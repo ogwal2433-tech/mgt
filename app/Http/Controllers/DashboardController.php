@@ -19,6 +19,8 @@ use Inertia\Inertia;
 
 class DashboardController extends Controller
 {
+    public function __construct(private readonly \App\Services\TaskEfficiencyService $efficiency) {}
+
     public function index(Request $request)
     {
         $user = $request->user();
@@ -117,6 +119,7 @@ class DashboardController extends Controller
                 ->value('outstanding'),
             'accountability_pending' => AccountabilitySubmission::where('status', 'pending')->count(),
             'contracts_expiring' => EmployeeContract::expiringSoon(90)->count(),
+            'flagged_team_members' => $this->efficiency->flaggedCount(),
             'monthly_expenditure' => $paymentSums->monthly ?? '0.00',
             'currency' => \App\Support\Settings::get('finance.currency', 'UGX'),
         ];
@@ -137,6 +140,7 @@ class DashboardController extends Controller
             'contracts_expiring' => EmployeeContract::expiringSoon(90)->count(),
             'contracts_active' => EmployeeContract::where('status', 'active')->count(),
             'pending_leave' => \App\Models\LeaveRequest::where('status', 'pending')->count(),
+            'flagged_team_members' => $this->efficiency->flaggedCount(),
             'pending_hr_review' => $statusCounts[RequisitionStatus::PendingHrReview->value],
             'awaiting_disbursement' => $statusCounts[RequisitionStatus::ApprovedAwaitingDisbursement->value]
                 + $statusCounts[RequisitionStatus::PartiallyDisbursed->value],
@@ -170,6 +174,7 @@ class DashboardController extends Controller
             'tasks_assigned' => Task::whereNotIn('status', ['completed', 'cancelled'])->count(),
             'completed_tasks' => Task::where('status', 'completed')->count(),
             'overdue_tasks' => Task::overdue()->count(),
+            'flagged_team_members' => $this->efficiency->flaggedCount(),
             'pending_lead_action' => $statusCounts[RequisitionStatus::PendingTechnicalLead->value],
             'awaiting_hr' => $statusCounts[RequisitionStatus::PendingHrReview->value],
             'rejected' => $statusCounts[RequisitionStatus::RejectedByTechnicalLead->value]
