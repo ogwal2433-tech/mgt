@@ -5,23 +5,28 @@ import Button from '@/Components/ui/Button';
 import Modal from '@/Components/ui/Modal';
 import { Field, SelectInput, TextArea, TextInput } from '@/Components/ui/Form';
 import { formatMoney, formatDate, formatDateTime } from '@/types/app';
-import { Head, Link, router, useForm } from '@inertiajs/react';
+import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
-export default function RequisitionShow({ requisition: r, can, paymentMethods }: any) {
+export default function RequisitionShow({ requisition: r, can, paymentMethods, forwardRecipients }: any) {
+    const { auth } = usePage().props as any;
     const [decision, setDecision] = useState<null | 'approve' | 'reject' | 'return'>(null);
     const [showPay, setShowPay] = useState(false);
     const [showAccountability, setShowAccountability] = useState(false);
 
     const approveForm = useForm({ approved_amount: r.approved_amount ?? r.requested_amount, comments: '' });
     const rejectForm = useForm({ reason: '' });
+    const forwardForm = useForm({ forward_to_user_id: '', forward_note: '' });
+    const forwardTargets: any[] = (forwardRecipients ?? []).filter((p: any) => p.id !== auth?.user?.id);
+    const isTransport = r.category?.code === 'TRANSPORT' || !!r.destination;
     const payForm = useForm({
         amount: r.approved_amount ?? r.requested_amount,
         payment_date: new Date().toISOString().slice(0, 10),
         payment_method: 'bank_transfer',
         transaction_reference: '',
         payee_name: r.requester_employee?.full_name ?? '',
-        payee_details: '',
+        // HR remits transport money to the phone number the requester gave.
+        payee_details: r.recipient_phone ?? '',
         notes: '',
         evidence: null as File | null,
     });
@@ -33,6 +38,13 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods }:
     });
 
     const remaining = (parseFloat(r.approved_amount ?? '0') - parseFloat(r.amount_paid ?? '0')).toFixed(2);
+
+    const submitForward = () => {
+        forwardForm.post(`/requisitions/${r.id}/forward`, {
+            preserveScroll: true,
+            onSuccess: () => forwardForm.reset(),
+        });
+    };
 
     const submitDecision = () => {
         if (decision === 'approve') {
@@ -177,6 +189,31 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods }:
                         </CardBody>
                     </Card>
 
+                    {(isTransport || r.submitted_to || r.current_recipient) && (
+                        <Card>
+                            <CardHeader
+                                title="Transport request"
+                                subtitle="Money requested for travel — tracked together with who it was submitted to and who holds it now"
+                            />
+                            <CardBody>
+                                <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                    <Detail label="Transport amount" value={formatMoney(r.requested_amount, r.currency)} />
+                                    <Detail label="Destination — location going to" value={r.destination} />
+                                    <Detail label="Date of travel" value={formatDate(r.trip_start)} />
+                                    <Detail label="Phone number to send money to" value={r.recipient_phone} />
+                                    <Detail label="Submitted to" value={r.submitted_to?.name ?? r.submitted_to?.username} />
+                                    <Detail label="Currently with" value={r.current_recipient?.name ?? r.current_recipient?.username} />
+                                </div>
+                                {r.transport_note && (
+                                    <div className="mt-4">
+                                        <p className="text-xs font-semibold uppercase text-gray-500">Note</p>
+                                        <p className="mt-1 whitespace-pre-line text-sm text-gray-800">{r.transport_note}</p>
+                                    </div>
+                                )}
+                            </CardBody>
+                        </Card>
+                    )}
+
                     <Card>
                         <CardHeader title="Items & activities" subtitle="Goods, services (hours x rate) and activity lines (flat amounts)" />
                         <div className="overflow-x-auto">
@@ -215,6 +252,71 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods }:
                                 </tbody>
                             </table>
                         </div>
+                    </Card>
+
+                    <Card>
+                        <CardHeader
+                            title="Approval history — accountability record"
+                            subtitle="Every submission and decision, in order, with who acted, at which stage, for what amount and why. This record is permanent — it cannot be edited or deleted."
+                        />
+                        {(r.approvals ?? []).length === 0 ? (
+                            <CardBody>
+                                <p className="text-sm text-gray-500">
+                                    No decisions recorded yet. The submission and every approval, rejection or return will be listed here permanently.
+                                </p>
+                            </CardBody>
+                        ) : (
+                            <div className="overflow-x-auto">
+                                <table className="min-w-full divide-y divide-gray-100 text-sm">
+                                    <thead className="bg-gray-50">
+                                        <tr>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">#</th>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">Stage</th>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">Action</th>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">By</th>
+                                            <th className="px-4 py-2 text-right text-xs font-semibold uppercase text-gray-500">Amount</th>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">Reason / comments</th>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">Status change</th>
+                                            <th className="px-4 py-2 text-left text-xs font-semibold uppercase text-gray-500">Date &amp; time</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody className="divide-y divide-gray-100">
+                                        {(r.approvals ?? []).map((a: any, index: number) => (
+                                            <tr key={a.id}>
+                                                <td className="px-4 py-2 text-gray-500">{index + 1}</td>
+                                                <td className="px-4 py-2 text-gray-800">{stageLabels[a.stage] ?? a.stage}</td>
+                                                <td className="px-4 py-2">
+                                                    <Badge
+                                                        color={
+                                                            a.action === 'approved'
+                                                                ? 'green'
+                                                                : a.action === 'rejected'
+                                                                  ? 'red'
+                                                                  : a.action === 'returned'
+                                                                    ? 'amber'
+                                                                    : 'blue'
+                                                        }
+                                                    >
+                                                        {a.action}
+                                                    </Badge>
+                                                </td>
+                                                <td className="px-4 py-2 text-gray-800">{a.user?.name ?? a.user?.username ?? '—'}</td>
+                                                <td className="px-4 py-2 text-right text-gray-800">
+                                                    {a.decision_amount ? formatMoney(a.decision_amount, r.currency) : '—'}
+                                                </td>
+                                                <td className="px-4 py-2 text-gray-600">
+                                                    {a.reason ? <span className="italic text-red-600">“{a.reason}”</span> : a.comments ?? '—'}
+                                                </td>
+                                                <td className="px-4 py-2 whitespace-nowrap text-xs text-gray-600">
+                                                    {(a.previous_status ?? '—').replaceAll('_', ' ')} → {(a.new_status ?? '—').replaceAll('_', ' ')}
+                                                </td>
+                                                <td className="px-4 py-2 whitespace-nowrap text-gray-600">{formatDateTime(a.decided_at)}</td>
+                                            </tr>
+                                        ))}
+                                    </tbody>
+                                </table>
+                            </div>
+                        )}
                     </Card>
 
                     {(r.attachments ?? []).length > 0 && (
@@ -309,6 +411,23 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods }:
                                 })}
                             </ol>
 
+                            {(r.forwards ?? []).length > 0 && (
+                                <div className="mt-5 border-t border-gray-100 pt-4">
+                                    <p className="text-xs font-bold uppercase tracking-wide text-gray-500">Forwarding history</p>
+                                    <ul className="mt-2 space-y-2">
+                                        {r.forwards.map((f: any) => (
+                                            <li key={f.id} className="text-xs text-gray-600">
+                                                <span className="font-semibold text-gray-800">{f.from_user?.name ?? f.from_user?.username}</span>
+                                                {' forwarded to '}
+                                                <span className="font-semibold text-gray-800">{f.to_user?.name ?? f.to_user?.username}</span>
+                                                {` · ${formatDateTime(f.created_at)}`}
+                                                {f.note && <span className="italic text-gray-500"> — “{f.note}”</span>}
+                                            </li>
+                                        ))}
+                                    </ul>
+                                </div>
+                            )}
+
                             {(can.review_technical || can.review_hr || can.review_md) && (
                                 <div className="mt-5 space-y-2 border-t border-gray-100 pt-4">
                                     {can.review_md && (
@@ -334,6 +453,49 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods }:
                             )}
                         </CardBody>
                     </Card>
+
+                    {can.forward && (
+                        <Card>
+                            <CardHeader
+                                title="Forward this requisition"
+                                subtitle={
+                                    r.current_recipient
+                                        ? `Currently with ${r.current_recipient.name ?? r.current_recipient.username}`
+                                        : 'Pass it on to another person'
+                                }
+                            />
+                            <CardBody className="space-y-3">
+                                <Field label="Forward to" required error={forwardForm.errors.forward_to_user_id}>
+                                    <SelectInput
+                                        value={forwardForm.data.forward_to_user_id}
+                                        onChange={(e) => forwardForm.setData('forward_to_user_id', e.target.value)}
+                                    >
+                                        <option value="">Select a person</option>
+                                        {forwardTargets.map((person: any) => (
+                                            <option key={person.id} value={person.id}>
+                                                {person.name}{person.roles?.length ? ` — ${person.roles.join(', ')}` : ''}
+                                            </option>
+                                        ))}
+                                    </SelectInput>
+                                </Field>
+                                <Field label="Note for the next person (optional)">
+                                    <TextArea
+                                        rows={2}
+                                        placeholder="e.g. Please review and approve — client visit confirmed"
+                                        value={forwardForm.data.forward_note}
+                                        onChange={(e) => forwardForm.setData('forward_note', e.target.value)}
+                                    />
+                                </Field>
+                                <Button onClick={submitForward} loading={forwardForm.processing} disabled={!forwardForm.data.forward_to_user_id}>
+                                    Forward requisition
+                                </Button>
+                                <p className="text-xs text-gray-500">
+                                    The person you select is notified here in the system and by email. Forwarding passes the
+                                    request on — it is not an approval, and the approval chain still applies.
+                                </p>
+                            </CardBody>
+                        </Card>
+                    )}
 
                     <Card>
                         <CardHeader title="Financial summary" />
@@ -406,6 +568,12 @@ export default function RequisitionShow({ requisition: r, can, paymentMethods }:
                     <div className="rounded-md border border-green-200 bg-green-50 p-3 text-sm text-green-800">
                         Remaining approved amount: <strong>{formatMoney(remaining, r.currency)}</strong>. Partial payments are supported; each
                         completed payment generates its own receipt.
+                        {isTransport && r.recipient_phone && (
+                            <p className="mt-1">
+                                HR to remit transport money to phone: <strong>{r.recipient_phone}</strong>
+                                {r.destination ? ` (travel to ${r.destination})` : ''}.
+                            </p>
+                        )}
                     </div>
                     <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                         <Field label="Payment amount" required error={payForm.errors.amount}>

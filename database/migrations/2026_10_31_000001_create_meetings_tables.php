@@ -15,7 +15,9 @@ return new class extends Migration
             $table->foreignId('host_user_id')->constrained('users')->cascadeOnDelete();
             $table->string('access_mode', 20)->default('guest'); // guest | staff_only
             $table->timestamp('scheduled_at')->nullable();
-            $table->timestamp('link_expires_at');
+            // Nullable: MySQL rejects "timestamp NOT NULL" with no default on
+            // fresh installs (SQLite/MariaDB tolerated it). Always set on create.
+            $table->timestamp('link_expires_at')->nullable();
             $table->string('status', 20)->default('scheduled'); // scheduled | live | ended | expired
             $table->timestamp('ended_at')->nullable();
             $table->timestamps();

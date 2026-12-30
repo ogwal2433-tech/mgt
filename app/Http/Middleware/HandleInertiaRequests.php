@@ -5,6 +5,7 @@ namespace App\Http\Middleware;
 use App\Support\Permissions as P;
 use Closure;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\Cache;
 use Inertia\Inertia;
 use Symfony\Component\HttpFoundation\Response;
 
@@ -115,52 +116,68 @@ class HandleInertiaRequests extends \Inertia\Middleware
         $any = fn (array $permissions) => $user->hasAnyPermission($permissions);
 
         // Live tab badges — requisition counts shown when available.
-        $requisitionCount = \App\Models\Requisition::visibleTo($user)
-            ->whereIn('status', [
-                \App\Enums\RequisitionStatus::Draft,
-                \App\Enums\RequisitionStatus::PendingTechnicalLead,
-                \App\Enums\RequisitionStatus::PendingHrReview,
-                \App\Enums\RequisitionStatus::PendingMdApproval,
-                \App\Enums\RequisitionStatus::ReturnedForCorrection,
-            ])
-            ->count();
+        // These five COUNT queries otherwise run on EVERY Inertia request
+        // (every page load and navigation, system-wide). They are cached
+        // per-user for 30 seconds; page data itself is never cached, so
+        // only the small sidebar badges can lag by up to 30s.
+        $counts = Cache::remember("mgt-nav-counts-{$user->id}", 30, function () use ($user) {
+            $requisitionCount = \App\Models\Requisition::visibleTo($user)
+                ->whereIn('status', [
+                    \App\Enums\RequisitionStatus::Draft,
+                    \App\Enums\RequisitionStatus::PendingTechnicalLead,
+                    \App\Enums\RequisitionStatus::PendingHrReview,
+                    \App\Enums\RequisitionStatus::PendingMdApproval,
+                    \App\Enums\RequisitionStatus::ReturnedForCorrection,
+                ])
+                ->count();
 
-        $approvalCount = \App\Models\Requisition::where('requester_user_id', '!=', $user->id)
-            ->where(function ($q) use ($user) {
-                if ($user->hasPermission(P::REQUISITIONS_REVIEW_TECHNICAL)) {
-                    $q->orWhere('status', \App\Enums\RequisitionStatus::PendingTechnicalLead);
-                }
-                if ($user->hasPermission(P::REQUISITIONS_REVIEW_HR)) {
-                    $q->orWhere('status', \App\Enums\RequisitionStatus::PendingHrReview);
-                }
-                if ($user->hasPermission(P::REQUISITIONS_APPROVE_MD)) {
-                    $q->orWhere('status', \App\Enums\RequisitionStatus::PendingMdApproval);
-                }
-            })
-            ->count();
+            $approvalCount = \App\Models\Requisition::where('requester_user_id', '!=', $user->id)
+                ->where(function ($q) use ($user) {
+                    if ($user->hasPermission(P::REQUISITIONS_REVIEW_TECHNICAL)) {
+                        $q->orWhere('status', \App\Enums\RequisitionStatus::PendingTechnicalLead);
+                    }
+                    if ($user->hasPermission(P::REQUISITIONS_REVIEW_HR)) {
+                        $q->orWhere('status', \App\Enums\RequisitionStatus::PendingHrReview);
+                    }
+                    if ($user->hasPermission(P::REQUISITIONS_APPROVE_MD)) {
+                        $q->orWhere('status', \App\Enums\RequisitionStatus::PendingMdApproval);
+                    }
+                })
+                ->count();
 
-        $disbursementCount = \App\Models\Requisition::whereIn('status', [
-                \App\Enums\RequisitionStatus::ApprovedAwaitingDisbursement,
-                \App\Enums\RequisitionStatus::PartiallyDisbursed,
-            ])->count();
+            $disbursementCount = \App\Models\Requisition::whereIn('status', [
+                    \App\Enums\RequisitionStatus::ApprovedAwaitingDisbursement,
+                    \App\Enums\RequisitionStatus::PartiallyDisbursed,
+                ])->count();
 
-        $meetingCount = \App\Models\Meeting::query()
-            ->where(function ($q) use ($user) {
-                $q->where('host_user_id', $user->id)
-                    ->orWhereHas('invitations', fn ($i) => $i->where('user_id', $user->id));
-            })
-            ->whereIn('status', [\App\Models\Meeting::STATUS_SCHEDULED, \App\Models\Meeting::STATUS_LIVE])
-            ->where('link_expires_at', '>', now())
-            ->count();
+            // Administrators see every meeting record, so their badge counts
+            // every active meeting — everyone else counts only their own.
+            $canSeeAllMeetings = $user->isSystemAdmin()
+                || $user->hasPermission(P::MEETINGS_MANAGE);
 
-        $assignmentCount = \App\Models\Assignment::query()
-            ->where(function ($q) use ($user) {
-                $q->where('created_by', $user->id)
-                    ->orWhereHas('recipients', fn ($r) => $r->where('user_id', $user->id));
-            })
-            ->where('status', \App\Models\Assignment::STATUS_SENT)
-            ->where('due_at', '>', now())
-            ->count();
+            $meetingCount = \App\Models\Meeting::query()
+                ->when(! $canSeeAllMeetings, function ($q) use ($user) {
+                    $q->where(function ($qq) use ($user) {
+                        $qq->where('host_user_id', $user->id)
+                            ->orWhereHas('invitations', fn ($i) => $i->where('user_id', $user->id));
+                    });
+                })
+                ->whereIn('status', [\App\Models\Meeting::STATUS_SCHEDULED, \App\Models\Meeting::STATUS_LIVE])
+                ->where('link_expires_at', '>', now())
+                ->count();
+
+            $assignmentCount = \App\Models\Assignment::query()
+                ->where(function ($q) use ($user) {
+                    $q->where('created_by', $user->id)
+                        ->orWhereHas('recipients', fn ($r) => $r->where('user_id', $user->id));
+                })
+                ->where('status', \App\Models\Assignment::STATUS_SENT)
+                ->where('due_at', '>', now())
+                ->count();
+
+            return compact('requisitionCount', 'approvalCount', 'disbursementCount', 'meetingCount', 'assignmentCount');
+        });
+        extract($counts);
 
         $items = [
             ['label' => 'Dashboard', 'href' => '/dashboard', 'icon' => 'dashboard', 'show' => true],

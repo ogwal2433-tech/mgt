@@ -4,10 +4,13 @@ import Button from '@/Components/ui/Button';
 import Modal from '@/Components/ui/Modal';
 import { Field, TextArea, TextInput } from '@/Components/ui/Form';
 import { formatDateTime } from '@/types/app';
+import Pagination from '@/Components/ui/Pagination';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
 export default function AssignmentsIndex({ assignments, filters }: any) {
+    // Paginated (15/page) — rows live under `.data` on the paginator.
+    const assignmentList: any[] = assignments?.data ?? assignments ?? [];
     const staffOptions: any[] = (usePage().props as any).staffOptions ?? [];
     const [showCreate, setShowCreate] = useState(false);
     const [search, setSearch] = useState(filters?.search ?? '');
@@ -90,7 +93,7 @@ export default function AssignmentsIndex({ assignments, filters }: any) {
                 </div>
                 {search !== '' && (
                     <p className="mt-1.5 text-xs text-ink-500">
-                        {assignments.length} result(s) for “{search}” ·{' '}
+                        {assignments?.total ?? assignmentList.length} result(s) for “{search}” ·{' '}
                         <button type="button" onClick={() => applySearch('')} className="font-semibold text-brand-700 hover:underline">
                             clear
                         </button>
@@ -98,7 +101,7 @@ export default function AssignmentsIndex({ assignments, filters }: any) {
                 )}
             </div>
 
-            {assignments.length === 0 ? (
+            {assignmentList.length === 0 ? (
                 <div className="rounded-2xl border border-dashed border-gray-300 bg-white px-8 py-16 text-center">
                     <h3 className="text-lg font-bold text-ink-900">{search ? 'No assignments match your search' : 'No assignments yet'}</h3>
                     <p className="mt-1 text-sm text-ink-500">
@@ -106,8 +109,9 @@ export default function AssignmentsIndex({ assignments, filters }: any) {
                     </p>
                 </div>
             ) : (
+                <>
                 <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                    {assignments.map((a: any) => (
+                    {assignmentList.map((a: any) => (
                         <div key={a.id} className="rounded-2xl border border-gray-200 bg-white p-5 shadow-sm transition hover:border-brand-300 hover:shadow-md">
                             <div className="flex items-start justify-between gap-3">
                                 <div className="min-w-0">
@@ -135,6 +139,13 @@ export default function AssignmentsIndex({ assignments, filters }: any) {
                         </div>
                     ))}
                 </div>
+                <div className="mt-4 overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+                    <Pagination
+                        meta={assignments}
+                        onGoTo={(page) => router.get('/assignments', { search, page }, { preserveState: true, preserveScroll: true })}
+                    />
+                </div>
+                </>
             )}
 
             {/* create modal */}

@@ -32,13 +32,31 @@ export default function RequisitionIndex({ requisitions, filters, categories, st
                 </Link>
             ),
         },
-        { key: 'title', header: 'Title', render: (row) => <span className="font-medium text-gray-900">{row.title}</span> },
+        {
+            key: 'title',
+            header: 'Title',
+            render: (row) => (
+                <span>
+                    <span className="font-medium text-gray-900">{row.title}</span>
+                    {row.destination && (
+                        <span className="block text-xs text-gray-500">
+                            Transport → {row.destination}{row.trip_start ? ` · ${formatDate(row.trip_start)}` : ''}{row.recipient_phone ? ` · ${row.recipient_phone}` : ''}
+                        </span>
+                    )}
+                </span>
+            ),
+        },
         {
             key: 'requester',
             header: 'Requester',
             render: (row) => row.requester_employee?.full_name ?? '—',
         },
         { key: 'category', header: 'Category', render: (row) => row.category?.name ?? '—' },
+        {
+            key: 'current_recipient',
+            header: 'With',
+            render: (row) => row.current_recipient?.name ?? row.current_recipient?.username ?? row.submitted_to?.name ?? row.submitted_to?.username ?? '—',
+        },
         {
             key: 'requested_amount',
             header: 'Amount',

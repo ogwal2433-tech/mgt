@@ -10,11 +10,11 @@ use Illuminate\Database\Eloquent\Relations\HasMany;
 class Requisition extends Model
 {
     protected $fillable = [
-        'requisition_number', 'requester_user_id', 'requester_employee_id', 'department_id',
+        'requisition_number', 'requester_user_id', 'submitted_to_user_id', 'current_recipient_user_id', 'requester_employee_id', 'department_id',
         'category_id', 'project_id', 'title', 'purpose', 'justification', 'currency',
         'requested_amount', 'approved_amount', 'amount_paid', 'amount_accounted',
         'amount_refunded', 'priority', 'required_date', 'status', 'current_stage',
-        'approval_chain', 'supplier_name', 'supplier_contact', 'destination', 'trip_start', 'trip_end', 'transport_mode', 'budget_reference', 'is_advance',
+        'approval_chain', 'supplier_name', 'supplier_contact', 'destination', 'trip_start', 'trip_end', 'transport_mode', 'transport_note', 'recipient_phone', 'budget_reference', 'is_advance',
         'accountability_required', 'submitted_at', 'closed_at', 'created_by',
     ];
 
@@ -46,6 +46,29 @@ class Requisition extends Model
     public function requesterEmployee(): BelongsTo
     {
         return $this->belongsTo(Employee::class, 'requester_employee_id');
+    }
+
+    /** The person the requester chose to submit this requisition to. */
+    public function submittedTo(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'submitted_to_user_id');
+    }
+
+    /** The person currently holding the requisition (moves on each forward). */
+    public function currentRecipient(): BelongsTo
+    {
+        return $this->belongsTo(User::class, 'current_recipient_user_id');
+    }
+
+    public function forwards(): HasMany
+    {
+        return $this->hasMany(RequisitionForward::class)->orderBy('id');
+    }
+
+    /** Transport-money requests use category code TRANSPORT. */
+    public function isTransport(): bool
+    {
+        return $this->category?->code === 'TRANSPORT';
     }
 
     public function department(): BelongsTo

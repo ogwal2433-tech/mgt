@@ -42,8 +42,12 @@ class AssignmentController extends Controller
             ->withCount(['recipients as recipient_count', 'recipients as submitted_count' => fn ($q) => $q->whereNotNull('submitted_at')])
             ->orderByDesc('due_at')
             ->orderByDesc('id')
-            ->get()
-            ->map(fn (Assignment $a) => $this->present($a));
+            // Paginated like every other list in the system (was an unbounded
+            // get() that loaded every assignment ever sent, on every visit).
+            ->paginate(15)
+            ->withQueryString();
+
+        $assignments->through(fn (Assignment $a) => $this->present($a));
 
         return Inertia::render('Assignments/Index', [
             'assignments' => $assignments,

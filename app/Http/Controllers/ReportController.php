@@ -31,15 +31,9 @@ class ReportController extends Controller
             $requisitions->visibleTo($user);
         }
 
-        $summary = [
-            'requested' => (clone $requisitions)->sum('requested_amount'),
-            'approved' => (clone $requisitions)->whereNotNull('approved_amount')->sum('approved_amount'),
-            'disbursed' => Payment::where('status', 'completed')
-                ->whereBetween('payment_date', [$from, $to])->sum('amount'),
-            'count' => (clone $requisitions)->count(),
-            'rejected' => (clone $requisitions)->where('status', 'like', 'REJECTED%')->count(),
-        ];
-
+        // One grouped pass over the filtered requisitions; the summary's
+        // requested/count/rejected figures are derived from it in PHP
+        // (decimal-safe via Money) instead of three extra SUM/COUNT scans.
         $byStatus = (clone $requisitions)
             ->selectRaw('status, COUNT(*) as total, COALESCE(SUM(requested_amount),0) as amount')
             ->groupBy('status')
@@ -49,6 +43,26 @@ class ReportController extends Controller
                 'total' => (int) $row->total,
                 'amount' => (string) $row->amount,
             ]);
+
+        $requestedTotal = '0.00';
+        $requisitionCount = 0;
+        $rejectedCount = 0;
+        foreach ($byStatus as $row) {
+            $requestedTotal = \App\Support\Money::add($requestedTotal, $row['amount']);
+            $requisitionCount += $row['total'];
+            if (str_starts_with((string) $row['status'], 'REJECTED')) {
+                $rejectedCount += $row['total'];
+            }
+        }
+
+        $summary = [
+            'requested' => $requestedTotal,
+            'approved' => (clone $requisitions)->whereNotNull('approved_amount')->sum('approved_amount'),
+            'disbursed' => Payment::where('status', 'completed')
+                ->whereBetween('payment_date', [$from, $to])->sum('amount'),
+            'count' => $requisitionCount,
+            'rejected' => $rejectedCount,
+        ];
 
         $byDepartment = Department::query()
             ->withCount(['employees as employee_count' => fn ($q) => $q->where('is_active', true)])

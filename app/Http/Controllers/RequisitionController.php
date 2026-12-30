@@ -10,6 +10,7 @@ use App\Models\Requisition;
 use App\Models\RequisitionAttachment;
 use App\Models\RequisitionCategory;
 use App\Models\RequisitionItem;
+use App\Models\User;
 use App\Services\RequisitionWorkflowService;
 use App\Support\AuditLogger;
 use App\Support\DocumentService;
@@ -27,14 +28,16 @@ class RequisitionController extends Controller
     {
         $user = $request->user();
 
-        $query = Requisition::with(['requesterEmployee:id,first_name,last_name,employee_code', 'category:id,name', 'department:id,name'])
+        $query = Requisition::with(['requesterEmployee:id,first_name,last_name,employee_code', 'category:id,name,code', 'department:id,name', 'submittedTo:id,username,name', 'currentRecipient:id,username,name'])
             ->visibleTo($user);
 
         if ($search = $request->string('search')->toString()) {
             $query->where(function ($q) use ($search) {
                 $q->where('title', 'like', "%{$search}%")
                     ->orWhere('requisition_number', 'like', "%{$search}%")
-                    ->orWhere('purpose', 'like', "%{$search}%");
+                    ->orWhere('purpose', 'like', "%{$search}%")
+                    ->orWhere('destination', 'like', "%{$search}%")
+                    ->orWhere('recipient_phone', 'like', "%{$search}%");
             });
         }
 
@@ -72,7 +75,34 @@ class RequisitionController extends Controller
             'departments' => Department::where('is_active', true)->orderBy('name')->get(['id', 'name', 'code']),
             'projects' => Project::whereIn('status', ['active', 'planning'])->orderBy('name')->get(['id', 'name', 'project_code']),
             'currencies' => ['USD', 'KES', 'EUR', 'GBP', 'TZS', 'UGX'],
+            // People the requester can submit this requisition to (transport
+            // requests must select one — they are notified in-app + by email).
+            'recipients' => $this->recipientOptions($request->user()),
         ]);
+    }
+
+    /**
+     * Active users a requisition can be submitted/forwarded to: everyone
+     * except the current user, with role names for the picker.
+     *
+     * @return array<int, array<string, mixed>>
+     */
+    private function recipientOptions(User $exclude): array
+    {
+        return User::active()
+            ->whereKeyNot($exclude->id)
+            ->with(['roles:id,name,slug', 'employee:id,first_name,last_name,employee_code'])
+            ->orderBy('name')
+            ->get(['id', 'name', 'username', 'email', 'employee_id'])
+            ->map(fn (User $u) => [
+                'id' => $u->id,
+                'name' => $u->displayName(),
+                'username' => $u->username,
+                'email' => $u->email,
+                'roles' => $u->roles->pluck('name')->values(),
+            ])
+            ->values()
+            ->all();
     }
 
     public function store(Request $request)
@@ -85,6 +115,8 @@ class RequisitionController extends Controller
             $requisition = Requisition::create([
                 'requisition_number' => null,
                 'requester_user_id' => $user->id,
+                'submitted_to_user_id' => $data['submitted_to_user_id'] ?? null,
+                'current_recipient_user_id' => null,
                 'requester_employee_id' => $user->employee_id,
                 'department_id' => $user->employee?->department_id ?? $data['department_id'] ?? null,
                 'category_id' => $data['category_id'],
@@ -103,13 +135,15 @@ class RequisitionController extends Controller
                 'trip_start' => $data['trip_start'] ?? null,
                 'trip_end' => $data['trip_end'] ?? null,
                 'transport_mode' => $data['transport_mode'] ?? null,
+                'transport_note' => $data['transport_note'] ?? null,
+                'recipient_phone' => $data['recipient_phone'] ?? null,
                 'budget_reference' => $data['budget_reference'] ?? null,
                 'is_advance' => (bool) ($data['is_advance'] ?? false),
                 'accountability_required' => (bool) ($data['is_advance'] ?? false) || (bool) ($data['accountability_required'] ?? false),
                 'created_by' => $user->id,
             ]);
 
-            foreach ($data['items'] ?? [] as $index => $item) {
+            foreach ($this->resolveItems($data) as $index => $item) {
                 RequisitionItem::create([
                     'requisition_id' => $requisition->id,
                     'description' => $item['description'],
@@ -156,13 +190,17 @@ class RequisitionController extends Controller
     {
         $requisition->load([
             'requester:id,username,name',
+            'submittedTo:id,username,name',
+            'currentRecipient:id,username,name',
+            'forwards.fromUser:id,username,name',
+            'forwards.toUser:id,username,name',
             'requesterEmployee:id,first_name,last_name,employee_code,job_title',
-            'category:id,name',
+            'category:id,name,code',
             'department:id,name',
             'project:id,name,project_code',
             'items',
             'attachments.document',
-            'approvals.user:id,username',
+            'approvals.user:id,username,name',
             'payments.recordedBy:id,username',
             'payments.evidence',
             'receipts.document',
@@ -193,7 +231,20 @@ class RequisitionController extends Controller
                     && in_array($requisition->status, [RequisitionStatus::FullyDisbursed, RequisitionStatus::PartiallyDisbursed, RequisitionStatus::PendingAccountability], true)
                     && $requisition->accountability_required,
                 'review_accountability' => $user->hasPermission(\App\Support\Permissions::FINANCE_ACCOUNTABILITY_REVIEW),
+                // The current holder (or any approver/finance user) may pass
+                // this requisition on to another person — forwarding is
+                // recorded and notified, but is not an approval.
+                'forward' => ! $requisition->status->isTerminal()
+                    && ! in_array($requisition->status, [RequisitionStatus::Draft, RequisitionStatus::ReturnedForCorrection], true)
+                    && ((int) $requisition->current_recipient_user_id === $user->id
+                        || $user->hasAnyPermission([
+                            \App\Support\Permissions::REQUISITIONS_REVIEW_TECHNICAL,
+                            \App\Support\Permissions::REQUISITIONS_REVIEW_HR,
+                            \App\Support\Permissions::REQUISITIONS_APPROVE_MD,
+                            \App\Support\Permissions::FINANCE_DISBURSE,
+                        ])),
             ],
+            'forwardRecipients' => $this->recipientOptions($user),
             'paymentMethods' => json_decode(\App\Support\Settings::get('finance.payment_methods', '["cash","bank_transfer","mobile_money","cheque","other"]') ?? '[]', true),
         ]);
     }
@@ -228,13 +279,16 @@ class RequisitionController extends Controller
                 'trip_start' => $data['trip_start'] ?? null,
                 'trip_end' => $data['trip_end'] ?? null,
                 'transport_mode' => $data['transport_mode'] ?? null,
+                'transport_note' => $data['transport_note'] ?? null,
+                'recipient_phone' => $data['recipient_phone'] ?? null,
+                'submitted_to_user_id' => $data['submitted_to_user_id'] ?? null,
                 'budget_reference' => $data['budget_reference'] ?? null,
                 'is_advance' => (bool) ($data['is_advance'] ?? false),
                 'accountability_required' => (bool) ($data['is_advance'] ?? false) || (bool) ($data['accountability_required'] ?? false),
             ]);
 
             $requisition->items()->delete();
-            foreach ($data['items'] ?? [] as $index => $item) {
+            foreach ($this->resolveItems($data) as $index => $item) {
                 RequisitionItem::create([
                     'requisition_id' => $requisition->id,
                     'description' => $item['description'],
@@ -321,6 +375,34 @@ class RequisitionController extends Controller
         return back()->with('success', 'Requisition returned to the requester for correction.');
     }
 
+    /**
+     * Forward this requisition to another person. The new holder is
+     * notified in the system and by email; the handover is recorded.
+     * Forwarding does not approve or skip any approval stage.
+     */
+    public function forward(Request $request, Requisition $requisition)
+    {
+        $data = $request->validate([
+            'forward_to_user_id' => [
+                'required',
+                'exists:users,id',
+                Rule::notIn([$request->user()->id]),
+            ],
+            'forward_note' => ['nullable', 'string', 'max:2000'],
+        ]);
+
+        $target = User::findOrFail($data['forward_to_user_id']);
+
+        $this->workflow->forward(
+            $requisition,
+            $request->user(),
+            $target,
+            $data['forward_note'] ?? null
+        );
+
+        return back()->with('success', "Requisition forwarded to {$target->displayName()}. They have been notified in the system and by email.");
+    }
+
     public function destroy(Request $request, Requisition $requisition)
     {
         if ($requisition->status !== RequisitionStatus::Draft) {
@@ -338,10 +420,49 @@ class RequisitionController extends Controller
     }
 
     /**
+     * Lines to persist. A transport request submitted without item lines
+     * (the transport form collects a single amount + destination instead)
+     * gets one flat "Transport to {destination}" line for the full amount,
+     * so totals, receipts and accountability keep working unchanged.
+     *
+     * @param  array<string, mixed>  $data
+     * @return array<int, array<string, mixed>>
+     */
+    private function resolveItems(array $data): array
+    {
+        $items = $data['items'] ?? [];
+
+        if (! empty($items)) {
+            return $items;
+        }
+
+        $category = isset($data['category_id']) ? RequisitionCategory::find($data['category_id']) : null;
+
+        if ($category?->code === 'TRANSPORT') {
+            $destination = trim((string) ($data['destination'] ?? ''));
+
+            return [[
+                'description' => $destination !== '' ? 'Transport to ' . $destination : 'Transport expenses',
+                'line_type' => 'activity',
+                'quantity' => 1,
+                'unit_cost' => $data['requested_amount'],
+            ]];
+        }
+
+        return $items;
+    }
+
+    /**
      * @return array<string, mixed>
      */
     private function validated(Request $request, bool $requireItems = true): array
     {
+        // Transport requests must state where they are going, the travel
+        // date, and who they are submitted to (amount is requested_amount,
+        // already required below; the note is optional).
+        $isTransport = $request->filled('category_id')
+            && RequisitionCategory::whereKey($request->input('category_id'))->where('code', 'TRANSPORT')->exists();
+
         return $request->validate([
             'title' => ['required', 'string', 'max:255'],
             'category_id' => ['required', 'exists:requisition_categories,id'],
@@ -354,10 +475,23 @@ class RequisitionController extends Controller
             'required_date' => ['nullable', 'date'],
             'supplier_name' => ['nullable', 'string', 'max:255'],
             'supplier_contact' => ['nullable', 'string', 'max:255'],
-            'destination' => ['nullable', 'string', 'max:255'],
-            'trip_start' => ['nullable', 'date'],
+            'destination' => [$isTransport ? 'required' : 'nullable', 'string', 'max:255'],
+            'trip_start' => [$isTransport ? 'required' : 'nullable', 'date'],
             'trip_end' => ['nullable', 'date', 'after_or_equal:trip_start'],
             'transport_mode' => ['nullable', 'string', 'max:60'],
+            'transport_note' => ['nullable', 'string', 'max:2000'],
+            // Phone number HR must send the transport money to.
+            'recipient_phone' => [
+                $isTransport ? 'required' : 'nullable',
+                'string',
+                'max:30',
+                'regex:/^\+?[0-9][0-9\s\-()]*$/',
+            ],
+            'submitted_to_user_id' => [
+                $isTransport ? 'required' : 'nullable',
+                'exists:users,id',
+                Rule::notIn($request->user()?->id ? [$request->user()->id] : []),
+            ],
             'budget_reference' => ['nullable', 'string', 'max:120'],
             'is_advance' => ['nullable', 'boolean'],
             'accountability_required' => ['nullable', 'boolean'],

@@ -3,7 +3,7 @@ import { Card, CardHeader, CardBody } from '@/Components/ui/Card';
 import { Field, SelectInput, TextArea, TextInput } from '@/Components/ui/Form';
 import Button from '@/Components/ui/Button';
 import { formatMoney } from '@/types/app';
-import { Head, Link, useForm } from '@inertiajs/react';
+import { Head, Link, useForm, usePage } from '@inertiajs/react';
 import { FormEventHandler, useState } from 'react';
 
 type LineType = 'goods' | 'service' | 'activity';
@@ -41,7 +41,8 @@ const emptyItem = (): ItemRow => ({
     unit_cost: '0',
 });
 
-export default function RequisitionCreate({ categories, departments, projects, currencies }: any) {
+export default function RequisitionCreate({ categories, departments, projects, currencies, recipients }: any) {
+    const { auth } = usePage().props as any;
     const { data, setData, post, processing, errors } = useForm({
         title: '',
         category_id: '',
@@ -54,12 +55,23 @@ export default function RequisitionCreate({ categories, departments, projects, c
         required_date: '',
         supplier_name: '',
         supplier_contact: '',
+        destination: '',
+        trip_start: '',
+        transport_note: '',
+        recipient_phone: '',
+        submitted_to_user_id: '',
         budget_reference: '',
         is_advance: false,
         accountability_required: false,
         items: [emptyItem()] as ItemRow[],
         attachments: [] as File[],
     });
+
+    // Transport requests get a short, clear form (amount, destination,
+    // travel date, optional note, who to submit to) instead of item lines.
+    const selectedCategory = (categories ?? []).find((c: any) => String(c.id) === String(data.category_id));
+    const isTransport = selectedCategory?.code === 'TRANSPORT' || /transport/i.test(selectedCategory?.name ?? '');
+    const recipientList: any[] = (recipients ?? []).filter((r: any) => r.id !== auth?.user?.id);
 
     const [submitNow, setSubmitNow] = useState(true);
 
@@ -108,15 +120,25 @@ export default function RequisitionCreate({ categories, departments, projects, c
         if (data.budget_reference) fd.append('budget_reference', data.budget_reference);
         fd.append('is_advance', data.is_advance ? '1' : '0');
         fd.append('accountability_required', data.accountability_required ? '1' : '0');
-        data.items.forEach((item, index) => {
-            fd.append(`items[${index}][description]`, item.description);
-            fd.append(`items[${index}][line_type]`, item.line_type);
-            fd.append(`items[${index}][quantity]`, item.line_type === 'activity' ? '1' : item.quantity || '1');
-            if (item.hours) fd.append(`items[${index}][hours]`, item.hours);
-            if (item.unit) fd.append(`items[${index}][unit]`, item.unit);
-            if (item.period) fd.append(`items[${index}][period]`, item.period);
-            fd.append(`items[${index}][unit_cost]`, item.unit_cost);
-        });
+        if (isTransport) {
+            // No item lines for transport — the server records one flat
+            // "Transport to {destination}" line for the amount requested.
+            fd.append('destination', data.destination);
+            fd.append('trip_start', data.trip_start);
+            fd.append('recipient_phone', data.recipient_phone);
+            if (data.transport_note) fd.append('transport_note', data.transport_note);
+            fd.append('submitted_to_user_id', data.submitted_to_user_id);
+        } else {
+            data.items.forEach((item, index) => {
+                fd.append(`items[${index}][description]`, item.description);
+                fd.append(`items[${index}][line_type]`, item.line_type);
+                fd.append(`items[${index}][quantity]`, item.line_type === 'activity' ? '1' : item.quantity || '1');
+                if (item.hours) fd.append(`items[${index}][hours]`, item.hours);
+                if (item.unit) fd.append(`items[${index}][unit]`, item.unit);
+                if (item.period) fd.append(`items[${index}][period]`, item.period);
+                fd.append(`items[${index}][unit_cost]`, item.unit_cost);
+            });
+        }
         data.attachments.forEach((file) => fd.append('attachments[]', file));
         fd.append('submit', submitNow ? '1' : '0');
 
@@ -131,9 +153,9 @@ export default function RequisitionCreate({ categories, departments, projects, c
             <Head title="New Requisition" />
 
             <div className="mb-4 rounded-xl border border-brand-200 bg-brand-50 p-4 text-sm text-brand-900">
-                Requesting payment for <strong>development or support activities</strong>? Use the <strong>Service</strong> or{' '}
-                <strong>Activity</strong> line types below — describe the work (e.g. "Backend API development — milestone 2") and enter
-                the hours x rate or the flat amount. No quantities needed.
+                Requesting <strong>transport money</strong>? Choose the <strong>Transport</strong> category below — a short form
+                asks for the amount, where you are going, the travel date, an optional note, and who to submit it to. The person
+                you select is notified immediately in the system and by email, and can forward it to another person.
             </div>
 
             <form onSubmit={submit} className="space-y-6">
@@ -142,7 +164,12 @@ export default function RequisitionCreate({ categories, departments, projects, c
                     <CardBody className="space-y-4">
                         <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                             <Field label="Title" htmlFor="title" required error={errors.title}>
-                                <TextInput id="title" placeholder="e.g. Payment for software development — milestone 2" value={data.title} onChange={(e) => setData('title', e.target.value)} />
+                                <TextInput
+                                    id="title"
+                                    placeholder={isTransport ? 'e.g. Transport to Kampala — client site visit' : 'e.g. Payment for software development — milestone 2'}
+                                    value={data.title}
+                                    onChange={(e) => setData('title', e.target.value)}
+                                />
                             </Field>
                             <Field label="Category" htmlFor="category_id" required error={errors.category_id}>
                                 <SelectInput id="category_id" value={data.category_id} onChange={(e) => setData('category_id', e.target.value)}>
@@ -198,6 +225,95 @@ export default function RequisitionCreate({ categories, departments, projects, c
                     </CardBody>
                 </Card>
 
+                {isTransport && (
+                    <Card>
+                        <CardHeader
+                            title="Transport money request"
+                            subtitle="The amount you need, where you are going and when — plus who should receive this request. The note is optional."
+                        />
+                        <CardBody className="space-y-4">
+                            <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+                                <Field label={`Transport amount (${data.currency})`} htmlFor="transport_amount" required error={errors.requested_amount}>
+                                    <TextInput
+                                        id="transport_amount"
+                                        type="number"
+                                        step="0.01"
+                                        min="0.01"
+                                        value={data.requested_amount}
+                                        onChange={(e) => setData('requested_amount', e.target.value)}
+                                    />
+                                </Field>
+                                <Field label="Destination — location you are going to" htmlFor="destination" required error={errors.destination}>
+                                    <TextInput
+                                        id="destination"
+                                        placeholder="e.g. Kampala — client site"
+                                        value={data.destination}
+                                        onChange={(e) => setData('destination', e.target.value)}
+                                    />
+                                </Field>
+                                <Field label="Date of travel" htmlFor="trip_start" required error={errors.trip_start}>
+                                    <TextInput
+                                        id="trip_start"
+                                        type="date"
+                                        value={data.trip_start}
+                                        onChange={(e) => setData('trip_start', e.target.value)}
+                                    />
+                                </Field>
+                                <Field
+                                    label="Phone number to send the money to"
+                                    htmlFor="recipient_phone"
+                                    required
+                                    error={errors.recipient_phone}
+                                    hint="HR (Finance) will remit the transport money to this number after final approval."
+                                >
+                                    <TextInput
+                                        id="recipient_phone"
+                                        placeholder="e.g. 0772 123456"
+                                        value={data.recipient_phone}
+                                        onChange={(e) => setData('recipient_phone', e.target.value)}
+                                    />
+                                </Field>
+                                <Field
+                                    label="Submit to"
+                                    htmlFor="submitted_to_user_id"
+                                    required
+                                    error={errors.submitted_to_user_id}
+                                    hint="This person is notified instantly in the system and by email, and can forward the request to another person."
+                                >
+                                    <SelectInput
+                                        id="submitted_to_user_id"
+                                        value={data.submitted_to_user_id}
+                                        onChange={(e) => setData('submitted_to_user_id', e.target.value)}
+                                    >
+                                        <option value="">Select a person</option>
+                                        {recipientList.map((person: any) => (
+                                            <option key={person.id} value={person.id}>
+                                                {person.name}{person.roles?.length ? ` — ${person.roles.join(', ')}` : ''}
+                                            </option>
+                                        ))}
+                                    </SelectInput>
+                                </Field>
+                            </div>
+                            <Field label="Note (optional)" htmlFor="transport_note" error={errors.transport_note}>
+                                <TextArea
+                                    id="transport_note"
+                                    rows={2}
+                                    placeholder="Anything the recipient should know — vehicle, meeting time, client name…"
+                                    value={data.transport_note}
+                                    onChange={(e) => setData('transport_note', e.target.value)}
+                                />
+                            </Field>
+                            <p className="text-xs text-gray-500">
+                                The system keeps track of the amount, destination, date, note, phone number and recipient on this
+                                requisition. The normal approval chain (Technical Lead → HR → MD) still applies — HR (Finance)
+                                remits the money to the phone number above after final approval — and every step is recorded
+                                for accountability.
+                            </p>
+                        </CardBody>
+                    </Card>
+                )}
+
+                {!isTransport && (
                 <Card>
                     <CardHeader
                         title="Items & activities (optional)"
@@ -298,6 +414,7 @@ export default function RequisitionCreate({ categories, departments, projects, c
                         </div>
                     </CardBody>
                 </Card>
+                )}
 
                 <Card>
                     <CardHeader title="Supporting documents (optional)" subtitle="Quotations, timesheets, delivery notes or other evidence (PDF, images, office documents) — not required to submit" />

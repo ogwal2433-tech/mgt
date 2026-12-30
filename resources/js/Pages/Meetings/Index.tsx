@@ -4,6 +4,7 @@ import Button from '@/Components/ui/Button';
 import Modal from '@/Components/ui/Modal';
 import { Field, SelectInput, TextArea, TextInput } from '@/Components/ui/Form';
 import { formatDateTime } from '@/types/app';
+import Pagination from '@/Components/ui/Pagination';
 import { Head, Link, router, useForm, usePage } from '@inertiajs/react';
 import { useState } from 'react';
 
@@ -15,7 +16,10 @@ const EXPIRY_OPTIONS = [
     { value: '43200', label: '30 days' },
 ];
 
-export default function MeetingsIndex({ meetings }: any) {
+export default function MeetingsIndex({ meetings, canSeeAllMeetings }: any) {
+    // Paginated (15/page) — `meetings` is a Laravel paginator whose rows
+    // live under `.data`; fall back to a plain array for safety.
+    const meetingList: any[] = meetings?.data ?? meetings ?? [];
     const { flash, auth } = usePage().props as any;
     const [showCreate, setShowCreate] = useState(false);
     const [staffSearch, setStaffSearch] = useState('');
@@ -91,7 +95,13 @@ export default function MeetingsIndex({ meetings }: any) {
             <Head title="Meetings" />
 
             <div className="space-y-4">
-                {meetings.length === 0 ? (
+                {canSeeAllMeetings && (
+                    <div className="rounded-xl border border-brand-100 bg-brand-50 px-4 py-3 text-sm text-brand-900">
+                        <span className="font-bold">Administrator view:</span> showing all meeting records in the system
+                        {meetings?.total ? ` (${meetings.total} total)` : ''} — including meetings hosted by other staff.
+                    </div>
+                )}
+                {meetingList.length === 0 ? (
                     <div className="rounded-2xl border border-dashed border-gray-300 bg-white px-8 py-16 text-center">
                         <div className="mx-auto flex h-14 w-14 items-center justify-center rounded-2xl bg-brand-50 text-brand-600">
                             <svg className="h-7 w-7" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -99,14 +109,19 @@ export default function MeetingsIndex({ meetings }: any) {
                             </svg>
                         </div>
                         <h3 className="mt-4 text-lg font-bold text-ink-900">No meetings yet</h3>
-                        <p className="mt-1 text-sm text-ink-500">Create a video meeting and share the link — guests join with just a display name.</p>
+                        <p className="mt-1 text-sm text-ink-500">
+                            {canSeeAllMeetings
+                                ? 'No meetings have been created in the system yet.'
+                                : 'Create a video meeting and share the link — guests join with just a display name.'}
+                        </p>
                         <div className="mt-5">
                             <Button onClick={() => setShowCreate(true)}>Create your first meeting</Button>
                         </div>
                     </div>
                 ) : (
+                    <>
                     <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-                        {meetings.map((m: any) => (
+                        {meetingList.map((m: any) => (
                             <div key={m.id} className="group rounded-2xl border border-gray-200 bg-white p-5 shadow-sm transition hover:border-brand-300 hover:shadow-md">
                                 <div className="flex items-start justify-between gap-3">
                                     <div className="min-w-0">
@@ -174,6 +189,13 @@ export default function MeetingsIndex({ meetings }: any) {
                             </div>
                         ))}
                     </div>
+                    <div className="overflow-hidden rounded-2xl border border-gray-200 bg-white shadow-sm">
+                        <Pagination
+                            meta={meetings}
+                            onGoTo={(page) => router.get('/meetings', { page }, { preserveState: true, preserveScroll: true })}
+                        />
+                    </div>
+                    </>
                 )}
             </div>
 

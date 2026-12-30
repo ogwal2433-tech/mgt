@@ -61,6 +61,16 @@ Route::prefix('assignment')->middleware(['throttle:60,1'])->group(function () {
     Route::post('/{token}', [ExternalAssignmentController::class, 'submit'])->middleware('throttle:20,1')->name('assignment.external.submit');
 });
 
+// Public, signed email approvals: approvers (incl. HR) can approve/reject a
+// requisition from their email without logging in. The signed link lands on
+// a confirmation page — the decision happens only on form submit there.
+Route::prefix('email-actions')->group(function () {
+    Route::get('/requisitions/{requisition}/confirm', [\App\Http\Controllers\EmailRequisitionActionController::class, 'confirm'])
+        ->middleware(['signed', 'throttle:30,1'])->name('requisition.email.confirm');
+    Route::post('/requisitions/{requisition}/decide/{action}', [\App\Http\Controllers\EmailRequisitionActionController::class, 'decide'])
+        ->middleware(['signed', 'throttle:10,1'])->name('requisition.email.decide');
+});
+
 Route::middleware(['auth', 'active'])->group(function () {
     Route::get('/dashboard', [DashboardController::class, 'index'])->name('dashboard');
 
@@ -98,6 +108,11 @@ Route::middleware(['auth', 'active'])->group(function () {
     Route::post('/requisitions/{requisition}/return', [RequisitionController::class, 'returnForCorrection'])
         ->middleware('permission:requisitions.review_technical,requisitions.review_hr,requisitions.approve_md')
         ->name('requisitions.return');
+    // Pass the requisition to another person (notified in-app + by email).
+    // Authorisation is enforced in the controller/service: the current
+    // holder or an approver/finance user may forward.
+    Route::post('/requisitions/{requisition}/forward', [RequisitionController::class, 'forward'])
+        ->name('requisitions.forward');
     Route::delete('/requisitions/{requisition}', [RequisitionController::class, 'destroy'])->name('requisitions.destroy');
 
     // Approval center

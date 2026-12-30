@@ -4,8 +4,10 @@ namespace App\Services;
 
 use App\Enums\ApprovalStage;
 use App\Enums\RequisitionStatus;
+use App\Mail\RequisitionApprovalMail;
 use App\Models\Requisition;
 use App\Models\RequisitionApproval;
+use App\Models\RequisitionForward;
 use App\Models\User;
 use App\Support\AuditLogger;
 use App\Support\Money;
@@ -13,6 +15,7 @@ use App\Support\NotificationService;
 use App\Support\Permissions;
 use App\Support\Sequence;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Facades\URL;
 use Illuminate\Validation\ValidationException;
 
 /**
@@ -107,6 +110,10 @@ class RequisitionWorkflowService
             $chain = $this->chainFor($requisition);
             $requisition->approval_chain = array_map(fn (ApprovalStage $s) => $s->value, $chain);
 
+            // The person the requester selected now holds the requisition.
+            $requisition->current_recipient_user_id = $requisition->submitted_to_user_id
+                ?: $requisition->current_recipient_user_id;
+
             $previous = $requisition->status->value;
 
             if ($chain === []) {
@@ -131,6 +138,37 @@ class RequisitionWorkflowService
 
                 $this->notifyStageActors($requisition, $first, 'New requisition awaiting your review',
                     "Requisition {$requisition->requisition_number} ({$requisition->title}) is awaiting {$first->label()} review.");
+            }
+
+            // Notify the person the requester selected — in the system AND
+            // by email (NotificationService::notify does both). This is in
+            // addition to the stage-actor notifications above.
+            if ($requisition->submitted_to_user_id && (int) $requisition->submitted_to_user_id !== $actor->id) {
+                $recipient = User::find($requisition->submitted_to_user_id);
+                if ($recipient && $recipient->is_active) {
+                    $detail = '';
+                    if ($requisition->destination) {
+                        $detail = " Destination: {$requisition->destination}";
+                        if ($requisition->trip_start) {
+                            $detail .= ' on ' . $requisition->trip_start->format('d M Y');
+                        }
+                        $detail .= '.';
+                    }
+                    if ($requisition->recipient_phone) {
+                        $detail .= " Send transport money to phone: {$requisition->recipient_phone}.";
+                    }
+
+                    NotificationService::notify(
+                        $recipient,
+                        'requisition.submitted_to',
+                        $requisition->isTransport()
+                            ? 'Transport money request submitted to you'
+                            : 'New requisition submitted to you',
+                        "Requisition {$requisition->requisition_number} ({$requisition->title}) for {$requisition->requested_amount} {$requisition->currency} was submitted to you by {$actor->displayName()}.{$detail}",
+                        "/requisitions/{$requisition->id}",
+                        ['requisition_id' => $requisition->id]
+                    );
+                }
             }
 
             AuditLogger::log('requisition.submitted', Requisition::class, $requisition->id,
@@ -162,6 +200,100 @@ class RequisitionWorkflowService
         }
 
         return $this->decide($requisition, $actor, 'returned', null, null, $reason);
+    }
+
+    /**
+     * Pass a requisition on to another person ("forward").
+     *
+     * The person who currently holds the requisition — or anyone holding a
+     * review/finance permission — may forward it. The new holder is notified
+     * in the system AND by email, and the handover is recorded permanently.
+     *
+     * Forwarding is NOT an approval: the status and the mandatory approval
+     * chain are unchanged, and no stage can be skipped this way. A person
+     * who also holds the current stage's permission may still approve.
+     */
+    public function forward(Requisition $requisition, User $actor, User $target, ?string $note = null): Requisition
+    {
+        return DB::transaction(function () use ($requisition, $actor, $target, $note) {
+            /** @var Requisition $requisition */
+            $requisition = Requisition::whereKey($requisition->id)->lockForUpdate()->firstOrFail();
+
+            if ($requisition->status->isTerminal()
+                || in_array($requisition->status, [RequisitionStatus::Draft, RequisitionStatus::ReturnedForCorrection], true)) {
+                throw ValidationException::withMessages([
+                    'status' => "This requisition cannot be forwarded in its current state ({$requisition->status->label()}).",
+                ]);
+            }
+
+            $canForward = (int) $requisition->current_recipient_user_id === $actor->id
+                || $actor->hasAnyPermission([
+                    Permissions::REQUISITIONS_REVIEW_TECHNICAL,
+                    Permissions::REQUISITIONS_REVIEW_HR,
+                    Permissions::REQUISITIONS_APPROVE_MD,
+                    Permissions::FINANCE_DISBURSE,
+                ]);
+
+            if (! $canForward) {
+                throw ValidationException::withMessages([
+                    'actor' => 'Only the person holding this requisition (or an approver) can forward it.',
+                ]);
+            }
+
+            if ($target->id === $actor->id) {
+                throw ValidationException::withMessages([
+                    'forward_to_user_id' => 'You cannot forward a requisition to yourself.',
+                ]);
+            }
+
+            if (! $target->is_active) {
+                throw ValidationException::withMessages([
+                    'forward_to_user_id' => 'The selected person does not have an active account.',
+                ]);
+            }
+
+            RequisitionForward::create([
+                'requisition_id' => $requisition->id,
+                'from_user_id' => $actor->id,
+                'to_user_id' => $target->id,
+                'note' => $note ?: null,
+            ]);
+
+            $previousRecipient = $requisition->current_recipient_user_id;
+            $requisition->current_recipient_user_id = $target->id;
+            $requisition->save();
+
+            AuditLogger::log('requisition.forwarded', Requisition::class, $requisition->id,
+                "Forwarded {$requisition->requisition_number} from {$actor->displayName()} to {$target->displayName()}",
+                ['current_recipient_user_id' => $previousRecipient],
+                ['current_recipient_user_id' => $target->id, 'note' => $note]);
+
+            $detail = '';
+            if ($requisition->destination) {
+                $detail = " Destination: {$requisition->destination}";
+                if ($requisition->trip_start) {
+                    $detail .= ' on ' . $requisition->trip_start->format('d M Y');
+                }
+                $detail .= '.';
+            }
+            if ($requisition->recipient_phone) {
+                $detail .= " Send transport money to phone: {$requisition->recipient_phone}.";
+            }
+            if ($note) {
+                $detail .= " Note from {$actor->displayName()}: {$note}";
+            }
+
+            NotificationService::notify(
+                $target,
+                'requisition.forwarded',
+                "Requisition forwarded to you: {$requisition->requisition_number}",
+                "{$actor->displayName()} forwarded requisition {$requisition->requisition_number} ({$requisition->title}) for {$requisition->requested_amount} {$requisition->currency} to you.{$detail}",
+                "/requisitions/{$requisition->id}",
+                ['requisition_id' => $requisition->id]
+            );
+
+            return $requisition->refresh();
+        });
     }
 
     private function decide(Requisition $requisition, User $actor, string $action, ?string $approvedAmount, ?string $comments, ?string $reason): Requisition
@@ -292,8 +424,33 @@ class RequisitionWorkflowService
                 continue;
             }
 
+            // In-system notification (no generic email — replaced below).
             NotificationService::notify($user, 'requisition.' . $stage->value, $title, $message,
-                "/requisitions/{$requisition->id}", ['requisition_id' => $requisition->id]);
+                "/requisitions/{$requisition->id}", ['requisition_id' => $requisition->id], false);
+
+            // Approval email with a secure signed link: the approver can
+            // approve/reject from email without logging in. The link only
+            // opens a confirmation page; nothing is decided by clicking it.
+            $confirmUrl = URL::temporarySignedRoute('requisition.email.confirm', now()->addDays(7), [
+                'requisition' => $requisition->id,
+                'user' => $user->id,
+                'stage' => $stage->value,
+            ]);
+
+            NotificationService::sendMailable($user, new RequisitionApprovalMail(
+                requisitionNumber: $requisition->requisition_number ?? '—',
+                title: $requisition->title,
+                requesterName: $requisition->requesterEmployee?->full_name ?? $requisition->requester?->username ?? '—',
+                amount: (string) $requisition->requested_amount,
+                currency: $requisition->currency,
+                stageLabel: $stage->label(),
+                confirmUrl: $confirmUrl,
+                expiresAt: now()->addDays(7)->format('D d M Y, H:i'),
+                destination: $requisition->destination,
+                tripDate: $requisition->trip_start?->format('d M Y'),
+                recipientPhone: $requisition->recipient_phone,
+                purpose: $requisition->purpose,
+            ), $title, 'requisition.' . $stage->value, Requisition::class, $requisition->id);
         }
     }
 
@@ -317,6 +474,34 @@ class RequisitionWorkflowService
             if ($next) {
                 $this->notifyStageActors($requisition, $next, 'Requisition awaiting your decision',
                     "Requisition {$requisition->requisition_number} is awaiting {$next->label()} decision.");
+            }
+        }
+
+        // Fully approved transport money still has to reach the traveller:
+        // HR (finance.disburse holders) remit it, so tell them — with the
+        // phone number to send it to — in the system and by email.
+        if ($action === 'approved' && $isLast && $requisition->isTransport()) {
+            $financeUsers = User::active()
+                ->whereHas('roles.permissions', fn ($q) => $q->where('slug', Permissions::FINANCE_DISBURSE))
+                ->get();
+
+            $amount = $requisition->approved_amount ?? $requisition->requested_amount;
+            $when = $requisition->trip_start ? ' on ' . $requisition->trip_start->format('d M Y') : '';
+            $phone = $requisition->recipient_phone ? " Send to phone: {$requisition->recipient_phone}." : '';
+
+            foreach ($financeUsers as $financeUser) {
+                if ($financeUser->id === $actor->id) {
+                    continue;
+                }
+
+                NotificationService::notify(
+                    $financeUser,
+                    'requisition.ready_to_remit',
+                    'Transport money ready to remit',
+                    "Transport money for requisition {$requisition->requisition_number} is fully approved and ready for HR to remit: {$amount} {$requisition->currency} to {$requisition->destination}{$when}.{$phone} Requested by {$requester?->displayName()}.",
+                    "/requisitions/{$requisition->id}",
+                    ['requisition_id' => $requisition->id]
+                );
             }
         }
     }

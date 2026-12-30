@@ -21,20 +21,32 @@ class MeetingController extends Controller
     {
         $user = $request->user();
 
+        // Administrators (system_admin role, or anyone granted meetings.manage)
+        // see the records of ALL meetings in the system — not only the ones
+        // they host or are invited to. Everyone else keeps the scoped list.
+        $canSeeAll = $this->canManageAllMeetings($user);
+
         $meetings = Meeting::query()
-            ->where(function ($q) use ($user) {
-                $q->where('host_user_id', $user->id)
-                    ->orWhereHas('invitations', fn ($i) => $i->where('user_id', $user->id));
+            ->when(! $canSeeAll, function ($q) use ($user) {
+                $q->where(function ($qq) use ($user) {
+                    $qq->where('host_user_id', $user->id)
+                        ->orWhereHas('invitations', fn ($i) => $i->where('user_id', $user->id));
+                });
             })
-            ->with(['host:id,name,username', 'invitations.user:id,name'])
+            // Invitations are not shown on the index cards, so they are not
+            // eager-loaded here — that is one query + payload saved per visit.
+            ->with(['host:id,name,username'])
             ->withCount('participants as attendee_count')
             ->orderByDesc('scheduled_at')
             ->orderByDesc('id')
-            ->get()
-            ->map(fn (Meeting $m) => $this->present($m));
+            ->paginate(15)
+            ->withQueryString();
+
+        $meetings->through(fn (Meeting $m) => $this->present($m));
 
         return Inertia::render('Meetings/Index', [
             'meetings' => $meetings,
+            'canSeeAllMeetings' => $canSeeAll,
             'staffOptions' => $this->staffOptions(),
         ]);
     }
@@ -157,7 +169,7 @@ class MeetingController extends Controller
                 ->with('error', 'Your access to this meeting was revoked by the host.');
         }
 
-        return $this->renderRoom($meeting, $identity, $user->displayName(), $meeting->isHost($user) || $user->hasPermission(Permissions::MEETINGS_MANAGE), $user->id);
+        return $this->renderRoom($meeting, $identity, $user->displayName(), $meeting->isHost($user) || $this->canManageAllMeetings($user), $user->id);
     }
 
     /** Invite more people after creation (staff in-app + email, guests by email). */
@@ -243,7 +255,7 @@ class MeetingController extends Controller
     public function end(Request $request, Meeting $meeting)
     {
         $user = $request->user();
-        abort_unless($meeting->isHost($user) || $user->hasPermission(Permissions::MEETINGS_MANAGE), 403);
+        abort_unless($meeting->isHost($user) || $this->canManageAllMeetings($user), 403);
 
         if (! $meeting->isEnded()) {
             try {
@@ -263,7 +275,7 @@ class MeetingController extends Controller
     public function removeParticipant(Request $request, Meeting $meeting, string $identity)
     {
         $user = $request->user();
-        abort_unless($meeting->isHost($user) || $user->hasPermission(Permissions::MEETINGS_MANAGE), 403);
+        abort_unless($meeting->isHost($user) || $this->canManageAllMeetings($user), 403);
 
         $participant = $meeting->participants()->where('identity', $identity)->firstOrFail();
 
@@ -325,11 +337,22 @@ class MeetingController extends Controller
      * Internals
      * ------------------------------------------------------------------ */
 
+    /**
+     * System administrators — and anyone granted meetings.manage — may view,
+     * moderate and end ANY meeting in the system, and see all meeting
+     * records on the index page.
+     */
+    private function canManageAllMeetings(User $user): bool
+    {
+        return $user->isSystemAdmin()
+            || $user->hasPermission(Permissions::MEETINGS_MANAGE);
+    }
+
     private function authorizeView(Request $request, Meeting $meeting): void
     {
         $user = $request->user();
         $allowed = $meeting->isHost($user)
-            || $user->hasPermission(Permissions::MEETINGS_MANAGE)
+            || $this->canManageAllMeetings($user)
             || $meeting->access_mode === Meeting::MODE_GUEST
             || $meeting->invitations()->where('user_id', $user->id)->exists();
 
@@ -410,7 +433,9 @@ class MeetingController extends Controller
             'is_host' => $meeting->host_user_id === request()->user()?->id,
             'host' => $meeting->host ? ['id' => $meeting->host->id, 'name' => $meeting->host->displayName()] : null,
             'show_host_role' => (bool) $meeting->show_host_role,
-            'host_role' => $meeting->hostRoleLabel(),
+            // hostRoleLabel() lazy-loads the host's roles — only pay for it on
+            // the detail/room pages, not once per row on the (paginated) list.
+            'host_role' => $detailed ? $meeting->hostRoleLabel() : null,
             'attendee_count' => isset($meeting->attendee_count)
                 ? (int) $meeting->attendee_count
                 : (int) $meeting->participants->count(),

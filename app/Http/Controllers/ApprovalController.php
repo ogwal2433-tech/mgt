@@ -13,18 +13,8 @@ class ApprovalController extends Controller
     {
         $user = $request->user();
 
-        $myQueue = collect();
-        $reviewed = collect();
-
-        if ($user->hasPermission(\App\Support\Permissions::REQUISITIONS_REVIEW_TECHNICAL)) {
-            $myQueue = $myQueue->merge(Requisition::where('status', RequisitionStatus::PendingTechnicalLead));
-        }
-        if ($user->hasPermission(\App\Support\Permissions::REQUISITIONS_REVIEW_HR)) {
-            $myQueue = $myQueue->merge(Requisition::where('status', RequisitionStatus::PendingHrReview));
-        }
-        if ($user->hasPermission(\App\Support\Permissions::REQUISITIONS_APPROVE_MD)) {
-            $myQueue = $myQueue->merge(Requisition::where('status', RequisitionStatus::PendingMdApproval));
-        }
+        // (Removed: a dead $myQueue collection of query builders was built
+        // here on every visit but never used — the real queue is $queueQuery.)
 
         $queueQuery = Requisition::with(['requesterEmployee:id,first_name,last_name,employee_code', 'category:id,name', 'department:id,name'])
             ->where(function ($q) use ($user) {
